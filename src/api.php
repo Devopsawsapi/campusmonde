@@ -160,6 +160,8 @@ function route(string $M, string $P, array $B): void {
     $r = fn(string $m, string $pattern) => $M === $m && preg_match('#^' . $pattern . '$#', $P);
     $id = $seg[2] ?? '';
 
+    if ($M === 'GET') { try { team_digest(); } catch (Throwable $e) { logline('[récapitulatif] ' . $e->getMessage()); } }
+
     /* ---------- État pour l'interface ---------- */
     if ($r('GET', '/api/state')) {
         $u = $ME;
@@ -455,6 +457,8 @@ function route(string $M, string $P, array $B): void {
         q('update applications set submitted=?, agent=? where id=?', [now_db(), $ag['id'] ?? null, $a['id']]);
         set_status($a, 'submitted');
         if ($ag) mail_to($ag['email'], '[Interne] Nouveau dossier', "Le dossier {$a['ref']} vous a été affecté.");
+        $pn = one('select fr from programs where id=?', [$a['prog']]);
+        notify_team("Nouvelle candidature soumise : {$a['ref']}", "Candidat : {$u['name']} ({$u['email']})\nFormation : " . ($pn['fr'] ?? $a['prog']) . "\nDossier : {$a['ref']}\nAgent affecté : " . ($ag['email'] ?? 'aucun — à affecter'));
         ok();
     }
     if ($r('POST', '/api/apps/[^/]+/withdraw')) {
@@ -571,6 +575,7 @@ function route(string $M, string $P, array $B): void {
         audit('Document déposé (' . DOC_FR[$type] . ", v$v)", $a['ref']);
         if ($a['status'] === 'incomplete' && !missing($a, ['ok', 'pending'])) set_status($a, 'review', 'Pièces complétées par le candidat');
         if ($a['agent'] && $a['status'] !== 'draft') { $g = one('select email from users where id=?', [$a['agent']]); if ($g) mail_to($g['email'], '[Interne] Nouveau document', "Le candidat a déposé un document sur le dossier {$a['ref']}."); }
+        elseif ($a['status'] !== 'draft') notify_team("Nouveau document : {$a['ref']}", 'Le candidat a déposé une pièce (' . DOC_FR[$type] . ") sur le dossier {$a['ref']}, qui n'a pas d'agent affecté.");
         ok();
     }
     if ($r('GET', '/api/docs/[^/]+')) {
@@ -608,7 +613,7 @@ function route(string $M, string $P, array $B): void {
         if (!$a || $text === '') E(404, 'Dossier introuvable.', 'File not found.');
         $cand = $u['role'] === 'candidat';
         json_push($a['id'], 'messages', ['from' => $cand ? 'candidat' : 'staff', 'name' => $u['name'], 'text' => $text, 'at' => now_iso()]);
-        if ($cand) { if ($a['agent']) { $g = one('select email from users where id=?', [$a['agent']]); if ($g) mail_to($g['email'], '[Interne] Nouveau message', "Nouveau message du candidat sur le dossier {$a['ref']}."); } }
+        if ($cand) { if ($a['agent']) { $g = one('select email from users where id=?', [$a['agent']]); if ($g) mail_to($g['email'], '[Interne] Nouveau message', "Nouveau message du candidat sur le dossier {$a['ref']}."); } else notify_team("Nouveau message : {$a['ref']}", "Nouveau message du candidat {$u['name']} sur le dossier {$a['ref']} (aucun agent affecté)."); }
         else { $c = one('select email from users where id=?', [$a['uid']]); mail_to($c['email'], 'Campus Monde — nouveau message', "Vous avez un nouveau message concernant le dossier {$a['ref']}. Connectez-vous pour le lire."); }
         audit($cand ? 'Message candidat' : 'Message au candidat', $a['ref']);
         ok();
@@ -722,7 +727,7 @@ function route(string $M, string $P, array $B): void {
             [$iid, $ref, $u['id'], $app, $slot, $c['duration'], $mode, $topic, str_in($B['message'] ?? '', 1000), $phone, 'requested', '[]', now_db(), now_db()]);
         $iv = one('select * from interviews where id=?', [$iid]);
         iv_mail($iv, 'requested');
-        foreach (all("select email from users where role in ('responsable','admin')") as $m) mail_to($m['email'], '[Interne] Nouvelle demande d\'entretien', "{$u['name']} — " . iv_label($slot) . ' (' . IV_MODES[$mode] . ', ' . IV_TOPICS[$topic] . ')');
+        notify_team('Nouvelle demande d\'entretien', "{$u['name']} — " . iv_label($slot) . ' (' . IV_MODES[$mode] . ', ' . IV_TOPICS[$topic] . ')');
         audit('Entretien demandé (' . IV_MODES[$mode] . ', ' . iv_label($slot) . ')', $ref);
         ok(['interview' => iv_public($iv)]);
     }
@@ -801,7 +806,7 @@ function route(string $M, string $P, array $B): void {
         if ($c['name'] === '' || !email_ok($c['email']) || $c['msg'] === '' || ($B['consent'] ?? null) !== true) E(400, 'Merci de remplir les champs obligatoires.', 'Please fill in the required fields.');
         q('insert into contacts(at,kind,name,email,phone,dest,msg) values(?,?,?,?,?,?,?)', [now_db(), $c['kind'], $c['name'], $c['email'], $c['phone'], $c['dest'], $c['msg']]);
         mail_to($c['email'], 'Campus Monde — demande bien reçue', 'Merci pour votre message. Un conseiller Campus Monde vous répondra rapidement.');
-        foreach (all("select email from users where role in ('responsable','admin')") as $m) mail_to($m['email'], "[Interne] Nouvelle demande d'information", "{$c['kind']} — {$c['name']}");
+        notify_team("Nouvelle demande d'information", "{$c['kind']} — {$c['name']}");
         audit('Demande de contact reçue', $c['kind'], $c['email']);
         ok();
     }

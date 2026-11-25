@@ -71,6 +71,7 @@ function pay_settle(array $p, string $status, string $by = ''): void {
     $m = PAY_METHODS[$p['method']]['fr'] ?? $p['method'];
     if ($status === 'paid') {
         mail_to($c['email'], 'Campus Monde — paiement reçu', 'Nous avons bien reçu votre paiement de ' . money((int)$p['amount'], $p['currency']) . " ($m) pour le dossier {$a['ref']}. Référence de transaction : {$p['ref']}. Vous pouvez maintenant soumettre votre candidature.");
+        notify_team("Paiement reçu : {$a['ref']}", 'Frais de dossier payés : ' . money((int)$p['amount'], $p['currency']) . " ($m) pour le dossier {$a['ref']} ({$c['email']}). Référence : {$p['ref']}.");
         q('insert into audit(at,usr,action,target) values(?,?,?,?)', [now_db(), $by ?: $c['email'], "Paiement reçu ({$m}, " . money((int)$p['amount'], $p['currency']) . ", {$p['ref']})", $a['ref']]);
     } else {
         mail_to($c['email'], 'Campus Monde — paiement non abouti', "Le paiement {$p['ref']} pour le dossier {$a['ref']} n'a pas abouti. Aucun montant n'a été débité. Vous pouvez réessayer depuis votre espace étudiant.");

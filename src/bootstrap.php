@@ -165,6 +165,7 @@ function mail_to(string $to, string $subj, string $body, ?string $secret = null)
     $id = (int)db()->lastInsertId();
     $text = $body . "\n\n— Campus Monde" . (env('APP_URL') ? "\n" . env('APP_URL') : '');
     // Railway (offres Free/Trial/Hobby) bloque le SMTP sortant : on passe d'abord par une API e-mail en HTTPS (Brevo ou Resend).
+    if (preg_match('/\.demo$/i', $to)) { logline("[mail] adresse de démonstration ignorée : $to"); return; }
     if (env('BREVO_API_KEY') || env('RESEND_API_KEY')) {
         try { api_mail_send($to, $subj, $text); q('update outbox set sent=1 where id=?', [$id]); }
         catch (Throwable $e) { logline('[mail API] échec : ' . $e->getMessage()); }
@@ -193,6 +194,45 @@ function api_mail_send(string $to, string $subj, string $text): void {
     curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_HTTPHEADER => $hdr, CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE), CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20]);
     $res = curl_exec($ch); $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE); $err = curl_error($ch); curl_close($ch);
     if ($res === false || $code < 200 || $code >= 300) throw new RuntimeException("HTTP $code " . ($err ?: substr((string)$res, 0, 300)));
+}
+
+/* ---------- Alertes à l'équipe (responsables, admins + ADMIN_NOTIFY_EMAILS) ---------- */
+function team_emails(): array {
+    $to = [];
+    foreach (all("select email from users where role in ('responsable','admin')") as $m) $to[strtolower(trim($m['email']))] = 1;
+    foreach (preg_split('/[,;\s]+/', (string)env('ADMIN_NOTIFY_EMAILS', '')) as $e) { $e = strtolower(trim($e)); if ($e !== '') $to[$e] = 1; }
+    // On n'écrit jamais aux comptes de démonstration (adresses fictives : elles reviendraient en erreur)
+    return array_values(array_filter(array_keys($to), fn($e) => email_ok($e) && !preg_match('/\.demo$|@demo\.cg$/', $e)));
+}
+function notify_team(string $subj, string $body): void {
+    $url = rtrim((string)env('APP_URL', ''), '/');
+    if ($url) $body .= "\n\nBack-office : $url/#admin";
+    foreach (team_emails() as $e) mail_to($e, "[Campus Monde] $subj", $body);
+}
+// Récapitulatif quotidien des dossiers en attente, envoyé une fois par jour à partir de 8 h (heure de Brazzaville),
+// déclenché par la première visite du site après cette heure : pas besoin de tâche planifiée.
+function team_digest(): void {
+    $now = new DateTime('now', new DateTimeZone('Africa/Brazzaville'));
+    if ((int)$now->format('G') < 8) return;
+    $day = $now->format('Y-m-d');
+    q("insert ignore into settings(k,v) values('digest_last','')");
+    $st = db()->prepare("update settings set v=? where k='digest_last' and v<>?"); $st->execute([$day, $day]);
+    if ($st->rowCount() !== 1) return; // déjà envoyé aujourd'hui (ou envoyé par une autre requête)
+    $rows = all("select a.ref, a.status, a.submitted, a.agent, u.name from applications a join users u on u.id=a.uid where a.status in ('submitted','review','ready') order by a.submitted asc");
+    $iv = all("select ref, slot from interviews where status='requested' order by slot asc");
+    if (!$rows && !$iv) return;
+    $days = fn($d) => $d ? max(0, (int)floor((time() - strtotime($d . ' UTC')) / 86400)) : 0;
+    $by = []; foreach ($rows as $a) $by[$a['status']][] = $a;
+    $L = ["Bonjour,", "", "Voici les dossiers qui attendent une action de l'équipe Campus Monde :", ""];
+    foreach (['submitted' => 'Soumis — à prendre en charge', 'review' => 'En vérification', 'ready' => 'Prêts à transmettre'] as $s => $t) {
+        if (empty($by[$s])) continue;
+        $L[] = "■ $t (" . count($by[$s]) . ')';
+        foreach (array_slice($by[$s], 0, 30) as $a) $L[] = "  - {$a['ref']} · {$a['name']} · déposé il y a " . $days($a['submitted']) . ' j' . ($a['agent'] ? '' : ' · NON AFFECTÉ');
+        if (count($by[$s]) > 30) $L[] = '  … et ' . (count($by[$s]) - 30) . ' autre(s)';
+        $L[] = '';
+    }
+    if ($iv) { $L[] = "■ Demandes d'entretien à confirmer (" . count($iv) . ')'; foreach (array_slice($iv, 0, 30) as $i) $L[] = "  - {$i['ref']} · " . (function_exists('iv_label') ? iv_label($i['slot']) : $i['slot']); $L[] = ''; }
+    notify_team('Récapitulatif du ' . $now->format('d/m/Y') . ' : ' . count($rows) . ' dossier(s) en attente', implode("\n", $L));
 }
 
 /* ---------- Installation automatique (tables, catalogue, comptes) ---------- */
