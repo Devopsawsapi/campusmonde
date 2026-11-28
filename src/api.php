@@ -118,7 +118,8 @@ function handle_api(string $method, string $path): void {
     global $ME;
     try {
         // Protection CSRF : en-tête personnalisé obligatoire + même origine pour toute écriture.
-        if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+        $gwCallback = str_starts_with($path, '/api/pay/notify/') || str_starts_with($path, '/api/pay/return/');
+        if (!$gwCallback && !in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
             if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'CampusMonde') E(403, 'Requête refusée.', 'Request refused.');
             $o = $_SERVER['HTTP_ORIGIN'] ?? '';
             if ($o !== '') {
@@ -141,6 +142,7 @@ function handle_api(string $method, string $path): void {
             if (strlen((string)$raw) > 200 * 1024) E(413, 'Requête trop volumineuse.', 'Request too large.');
             $B = json_decode((string)$raw, true) ?: [];
         } elseif ($method === 'POST') $B = $_POST;
+        if ($gwCallback) rate_limit('gw', 120, 60, 'Trop de requêtes.', 'Too many requests.');
         if (str_starts_with($path, '/api/auth/')) rate_limit('auth', 40, 900, 'Trop de tentatives, réessayez plus tard.', 'Too many attempts, try again later.');
 
         route($method, $path, $B);
@@ -218,6 +220,8 @@ function route(string $M, string $P, array $B): void {
             foreach (all("select * from payments where app in ($ph) order by created", $vals) as $py) $pays[$py['app']][] = pay_public($py);
         }
         if (is_mgr($u)) {
+            if ($u['role'] === 'admin') foreach (all("select * from payouts where status='processing' order by updated limit 5") as $po) payout_refresh($po);
+            $out['payouts'] = array_map('payout_public', all('select * from payouts order by created desc limit 1000'));
             $out['payments'] = array_map(fn($py) => pay_public($py) + ['appRef' => $py['aref'], 'candidate' => $py['cname']],
                 all('select p.*, a.ref as aref, u.name as cname from payments p join applications a on a.id=p.app join users u on u.id=p.uid order by p.created desc limit 1000'));
         }
@@ -488,9 +492,9 @@ function route(string $M, string $P, array $B): void {
         $p = one('select * from payments where id=?', [$pid]);
         try { $init = pay_provider_init($p); }
         catch (RuntimeException $e) {
-            q("update payments set status='failed', note=?, updated=? where id=?", ['Prestataire non configuré', now_db(), $pid]);
-            if ($e->getMessage() === 'PAY_PROVIDER_NOT_CONFIGURED') E(503, "Le paiement en ligne n'est pas encore activé. Contactez Campus Monde.", 'Online payment is not yet enabled. Please contact Campus Monde.');
-            throw $e;
+            [$st, $fr, $en] = pay_gateway_error($e);
+            q("update payments set status='failed', note=?, updated=? where id=?", [mb_substr($e->getMessage() === 'PAY_PROVIDER_NOT_CONFIGURED' ? 'Prestataire non configuré' : $fr, 0, 300), now_db(), $pid]);
+            E($st, $fr, $en);
         }
         q('update payments set provider=?, provider_ref=?, updated=? where id=?', [$init['provider'] ?? '', $init['provider_ref'] ?? '', now_db(), $pid]);
         audit('Paiement initié (' . PAY_METHODS[$method]['fr'] . ', ' . money($cfg['fee'], $cfg['currency']) . ", $pref)", $a['ref']);
@@ -500,10 +504,7 @@ function route(string $M, string $P, array $B): void {
         $u = auth();
         $p = preg_match('/^[0-9a-f-]{36}$/i', $id) ? one('select * from payments where id=?', [$id]) : null;
         if (!$p || !access_app($ME, $p['app'])) E(404, 'Paiement introuvable.', 'Payment not found.');
-        if ($p['status'] === 'pending' && PAY_MODE !== 'simulation') {
-            $st = pay_provider_check($p);
-            if ($st !== 'pending') { pay_settle($p, $st); $p = one('select * from payments where id=?', [$id]); }
-        }
+        $p = pay_refresh($p);
         send_json(['payment' => pay_public($p)]);
     }
     if ($r('POST', '/api/payments/[^/]+/simulate')) {
@@ -527,13 +528,87 @@ function route(string $M, string $P, array $B): void {
         $p = preg_match('/^[0-9a-f-]{36}$/i', $id) ? one('select * from payments where id=?', [$id]) : null;
         if (!$p) E(404, 'Paiement introuvable.', 'Payment not found.');
         if ($p['status'] !== 'paid') E(409, 'Seul un paiement confirmé peut être remboursé.', 'Only a confirmed payment can be refunded.');
+        if (one("select 1 as x from payouts where payment=? and status in ('processing','paid')", [$p['id']])) E(409, 'Un remboursement est déjà en cours ou versé pour ce paiement.', 'A refund is already in progress or paid for this payment.');
         $note = str_in($B['note'] ?? '', 250);
-        if ($note === '') E(400, 'Indiquez le motif et la référence du remboursement.', 'Give the reason and refund reference.');
+        if ($note === '') E(400, 'Indiquez le motif du remboursement.', 'Give the reason for the refund.');
+        $a = one('select ref from applications where id=?', [$p['app']]); $c = one('select * from users where id=?', [$p['uid']]);
+        if (($B['mode'] ?? 'manual') === 'digitwace') {
+            if (!(gw_ready()['digitwace']['payout'] ?? false)) E(503, 'Le décaissement Digitwace n\'est pas configuré : renseignez ses variables sur le serveur.', 'Digitwace payouts are not configured.');
+            $method = str_in($B['method'] ?? '', 10) ?: $p['method'];
+            if (!in_array($method, ['mtn', 'airtel'], true)) E(400, 'Choisissez MTN ou Airtel.', 'Choose MTN or Airtel.');
+            $rawPhone = str_in($B['phone'] ?? '', 30);
+            $phone = $rawPhone === '' && $method === $p['method'] ? $p['phone'] : normalize_phone($rawPhone, $method);
+            if ($rawPhone === '' && !$phone) E(400, 'Indiquez le numéro Mobile Money qui recevra le remboursement.', 'Enter the Mobile Money number that will receive the refund.');
+            if (!$phone) E(400, 'Numéro Mobile Money invalide pour cet opérateur.', 'Invalid Mobile Money number for this operator.');
+            $prof = jd($c['profile']);
+            $ben = ['first' => str_in($B['first'] ?? ($prof['first'] ?? ''), 80), 'last' => str_in($B['last'] ?? ($prof['last'] ?? ''), 80), 'email' => $c['email'],
+                'dob' => str_in($B['dob'] ?? ($prof['dob'] ?? ''), 10), 'idType' => str_in($B['idType'] ?? '', 5), 'idNumber' => str_in($B['idNumber'] ?? '', 40),
+                'idExpire' => str_in($B['idExpire'] ?? '', 10), 'nationality' => 'CG', 'city' => str_in($prof['city'] ?? '', 80), 'address' => str_in($prof['address'] ?? '', 150)];
+            foreach (['first' => 'le prénom', 'last' => 'le nom', 'idNumber' => 'le numéro de la pièce d\'identité'] as $k => $lab) if ($ben[$k] === '') E(400, "Indiquez $lab du bénéficiaire.", 'Missing beneficiary details.');
+            if (!in_array($ben['idType'], ['PP', 'CNI'], true)) E(400, "Type de pièce d'identité invalide (passeport ou CNI).", 'Invalid ID type.');
+            foreach (['dob' => 'la date de naissance', 'idExpire' => "la date d'expiration de la pièce"] as $k => $lab) if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $ben[$k])) E(400, "Indiquez $lab (AAAA-MM-JJ).", 'Invalid date.');
+            $oid = uuid(); $oref = 'RMB-' . gmdate('ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
+            q('insert into payouts(id,ref,payment,provider,method,phone,amount,currency,status,note,by_user,created,updated) values(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                [$oid, $oref, $p['id'], 'digitwace', $method, $phone, (int)$p['amount'], $p['currency'], 'processing', $note, $u['email'], now_db(), now_db()]);
+            $o = one('select * from payouts where id=?', [$oid]);
+            try { $res = dw_payout($o, $ben); }
+            catch (RuntimeException $e) {
+                [$st, $fr] = pay_gateway_error($e);
+                q("update payouts set status='failed', note=?, updated=? where id=?", [mb_substr("$note — $fr", 0, 300), now_db(), $oid]);
+                audit("Remboursement refusé ($oref)", $a['ref']);
+                E($st, str_replace('Le paiement a été refusé', 'Le remboursement a été refusé', $fr));
+            }
+            q('update payouts set provider_ref=?, updated=? where id=?', [$res['provider_ref'], now_db(), $oid]);
+            q('update payments set note=?, updated=? where id=?', [mb_substr("Remboursement en cours ($oref)", 0, 300), now_db(), $p['id']]);
+            audit("Remboursement lancé via Digitwace ($oref, " . money((int)$p['amount'], $p['currency']) . ')', $a['ref']);
+            ok(['payout' => payout_public(one('select * from payouts where id=?', [$oid]))]);
+        }
         q("update payments set status='refunded', note=?, updated=? where id=?", [$note, now_db(), $p['id']]);
-        $a = one('select ref from applications where id=?', [$p['app']]); $c = one('select email from users where id=?', [$p['uid']]);
         mail_to($c['email'], 'Campus Monde — remboursement des frais de dossier', 'Le paiement ' . $p['ref'] . ' de ' . money((int)$p['amount'], $p['currency']) . " pour le dossier {$a['ref']} a été remboursé. Motif : $note");
         audit('Paiement remboursé (' . $p['ref'] . ", $note)", $a['ref']);
         ok();
+    }
+    // Suivi d'un décaissement (administration)
+    if ($r('GET', '/api/payouts/[^/]+')) {
+        auth(['admin']);
+        $o = preg_match('/^[0-9a-f-]{36}$/i', $id) ? one('select * from payouts where id=?', [$id]) : null;
+        if (!$o) E(404, 'Remboursement introuvable.', 'Refund not found.');
+        send_json(['payout' => payout_public(payout_refresh($o))]);
+    }
+    // Confirmation manuelle d'un paiement en attente (ex. paiement reçu mais notification perdue), avec justification
+    if ($r('POST', '/api/payments/[^/]+/confirm')) {
+        $u = auth(['admin']);
+        $p = preg_match('/^[0-9a-f-]{36}$/i', $id) ? one('select * from payments where id=?', [$id]) : null;
+        if (!$p) E(404, 'Paiement introuvable.', 'Payment not found.');
+        if ($p['status'] !== 'pending') E(409, 'Seul un paiement en attente peut être confirmé.', 'Only a pending payment can be confirmed.');
+        $note = str_in($B['note'] ?? '', 250);
+        if ($note === '') E(400, 'Indiquez la preuve du paiement (référence opérateur, relevé…).', 'Give the proof of payment.');
+        q('update payments set note=? where id=?', [mb_substr("Confirmé manuellement : $note", 0, 300), $p['id']]);
+        pay_settle(one('select * from payments where id=?', [$p['id']]), 'paid', $u['email']);
+        ok();
+    }
+    // Notifications des prestataires (serveur à serveur). On ne croit jamais le contenu reçu : on revérifie auprès du prestataire.
+    if (($M === 'POST' || $M === 'GET') && preg_match('#^/api/pay/notify/(maishapay|digitwace)$#', $P, $mm)) {
+        $ref = str_in($_GET['ref'] ?? ($B['referenceId'] ?? ($B['transactionReference'] ?? ($B['reference'] ?? ''))), 30);
+        $p = $ref !== '' ? one('select * from payments where ref=?', [$ref]) : null;
+        if ($p && $p['provider'] === $mm[1] && $p['status'] === 'pending') {
+            $st = pay_provider_check($p);
+            if ($st !== 'pending') pay_settle($p, $st);
+        }
+        send_json(['ok' => true]);
+    }
+    // Retour du candidat après la page de paiement par carte
+    if ($M === 'GET' && preg_match('#^/api/pay/return/(maishapay)$#', $P)) {
+        $ref = str_in($_GET['ref'] ?? '', 30);
+        $p = $ref !== '' ? one('select * from payments where ref=?', [$ref]) : null;
+        if ($p && $p['status'] === 'pending') {
+            $tr = str_in($_GET['transactionRefId'] ?? '', 120);
+            if ($tr !== '' && $p['provider_ref'] === '') { q('update payments set provider_ref=? where id=?', [$tr, $p['id']]); $p['provider_ref'] = $tr; }
+            $st = pay_provider_check($p);
+            if ($st !== 'pending') pay_settle($p, $st);
+        }
+        header('Location: ' . app_base() . '/#espace', true, 302);
+        throw new HttpDone();
     }
     if ($r('PATCH', '/api/settings')) {
         auth(['admin']);
@@ -545,6 +620,11 @@ function route(string $M, string $P, array $B): void {
         if (array_key_exists('methods', $B) && is_array($B['methods'])) {
             $m = array_values(array_intersect(array_keys(PAY_METHODS), $B['methods']));
             set_setting('pay_methods', implode(',', $m)); audit('Moyens de paiement → ' . ($m ? implode(', ', $m) : 'aucun'), 'Réglages');
+        }
+        foreach (['gw_momo' => ['maishapay', 'digitwace'], 'gw_card' => ['maishapay'], 'gw_payout' => ['manual', 'digitwace']] as $k => $allowed) {
+            if (!array_key_exists($k, $B)) continue;
+            if (!in_array($B[$k], $allowed, true)) E(400, 'Prestataire invalide.', 'Invalid provider.');
+            if (setting($k) !== $B[$k]) { set_setting($k, $B[$k]); audit(['gw_momo' => 'Prestataire Mobile Money', 'gw_card' => 'Prestataire carte', 'gw_payout' => 'Remboursements'][$k] . ' → ' . GW_NAMES[$B[$k]], 'Réglages'); }
         }
         ok();
     }

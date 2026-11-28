@@ -41,6 +41,8 @@ function db(): PDO {
         $host = $p['host'] ?? '127.0.0.1'; $port = (string)($p['port'] ?? 3306);
         $user = urldecode($p['user'] ?? 'root'); $pass = urldecode($p['pass'] ?? '');
         $name = ltrim($p['path'] ?? '/campusmonde', '/');
+        parse_str($p['query'] ?? '', $qs);
+        $urlSsl = isset($qs['ssl']) || isset($qs['ssl-mode']) || isset($qs['sslmode']);
     } else {
         $host = env('DB_HOST', env('MYSQLHOST', '127.0.0.1'));
         $port = env('DB_PORT', env('MYSQLPORT', '3306'));
@@ -49,6 +51,15 @@ function db(): PDO {
         $name = env('DB_NAME', env('MYSQLDATABASE', 'campusmonde'));
     }
     $opt = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::ATTR_EMULATE_PREPARES => false];
+    // Connexion chiffrée (TLS) : obligatoire chez la plupart des MySQL hébergés (Aiven, TiDB Cloud…), utile sur Render.
+    // Activée par DB_SSL=true ou par ?ssl-mode=REQUIRED / ?ssl=true dans DATABASE_URL. DB_SSL_CA : certificat de l'hébergeur (facultatif).
+    $ssl = in_array(strtolower((string)env('DB_SSL', '')), ['1', 'true', 'yes', 'required'], true) || !empty($urlSsl);
+    if ($ssl) {
+        $ca = env('DB_SSL_CA');
+        if ($ca && !is_file($ca)) { $f = sys_get_temp_dir() . '/db-ca.pem'; file_put_contents($f, $ca); $ca = $f; }
+        $opt[PDO::MYSQL_ATTR_SSL_CA] = $ca ?: '/etc/ssl/certs/ca-certificates.crt';
+        $opt[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+    }
     try {
         $pdo = new PDO("mysql:host=$host;port=$port;dbname=$name;charset=utf8mb4", $user, $pass, $opt);
     } catch (PDOException $e) {
@@ -236,7 +247,7 @@ function team_digest(): void {
 }
 
 /* ---------- Installation automatique (tables, catalogue, comptes) ---------- */
-const SCHEMA_VERSION = '5'; // à augmenter à chaque évolution du schéma : les nouvelles tables sont alors créées automatiquement
+const SCHEMA_VERSION = '6'; // à augmenter à chaque évolution du schéma : les nouvelles tables sont alors créées automatiquement
 function install(): void {
     $lock = ROOT . '/storage/.installed';
     if (is_file($lock) && trim((string)file_get_contents($lock)) === SCHEMA_VERSION) return;
@@ -284,7 +295,7 @@ function install(): void {
             [uuid(), $h, je(['first' => 'Grâce', 'last' => 'Mabiala', 'dob' => '2004-05-12', 'nat' => 'Congolaise', 'country' => 'Congo', 'city' => 'Brazzaville', 'phone' => '+242 06 000 00 00']), now_db()]);
         logline('✓ Comptes de démonstration créés (mot de passe demo1234)');
     }
-    foreach (['fee_amount' => '25000', 'fee_currency' => 'XAF', 'pay_methods' => 'mtn,airtel,card',
+    foreach (['fee_amount' => '25000', 'fee_currency' => 'XAF', 'pay_methods' => 'mtn,airtel,card', 'gw_momo' => 'maishapay', 'gw_card' => 'maishapay', 'gw_payout' => 'manual',
               'iv_enabled' => '1', 'iv_days' => '1,2,3,4,5', 'iv_hours' => '09:00-12:00,14:00-17:00', 'iv_duration' => '30',
               'iv_modes' => 'presentiel,visio,telephone', 'iv_notice' => '24', 'iv_horizon' => '21', 'iv_capacity' => '1'] as $k => $v)
         q('insert ignore into settings(k,v) values(?,?)', [$k, $v]);

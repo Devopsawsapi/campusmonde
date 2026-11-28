@@ -1,0 +1,46 @@
+# Campus Monde — déploiement Render (Blueprint)
+# Render → New → Blueprint → choisir le dépôt GitHub CAMPUS-MONDE.
+# Les valeurs « sync: false » sont demandées par Render lors de la création (à saisir dans le tableau de bord).
+services:
+  - type: web
+    name: campus-monde
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: frankfurt          # le plus proche de Brazzaville
+    plan: starter              # « free » possible, mais sans disque : les pièces déposées seraient perdues à chaque redémarrage
+    healthCheckPath: /api/health
+    autoDeploy: true
+    # Disque persistant pour les documents et photos des candidats (offres payantes uniquement)
+    disk:
+      name: documents
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: STORAGE_DIR
+        value: /data/documents
+      - key: APP_SECRET
+        generateValue: true    # clé aléatoire générée une fois par Render, conservée entre déploiements
+      - key: APP_URL
+        sync: false            # ex. https://campus-monde.onrender.com
+      # --- Base MySQL externe (Render ne propose pas MySQL) ---
+      - key: DATABASE_URL
+        sync: false            # mysql://user:motdepasse@hote:port/base
+      - key: DB_SSL
+        value: "true"          # TLS vers la base (Aiven, TiDB Cloud, Railway public…)
+      # --- Premier administrateur ---
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      # --- E-mails (Render autorise le SMTP sortant ; Brevo reste possible) ---
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: ADMIN_NOTIFY_EMAILS
+        sync: false
+      # --- Paiements ---
+      - key: PAY_MODE
+        value: simulation      # passer à « live » quand les clés MaishaPay / Digitwace sont saisies

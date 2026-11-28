@@ -43,8 +43,23 @@ Chaque candidat doit ajouter une photo d'identité (JPG ou PNG, 2 Mo maximum, 15
 - Le paiement est **obligatoire avant la soumission** quand le montant est supérieur à 0.
 - Montant et moyens proposés : console d'administration → **Paiements → Réglages des frais de dossier** (25 000 FCFA par défaut).
 - `PAY_MODE=simulation` (par défaut hors production) : aucun argent ne circule, le paiement est confirmé ou refusé à l'écran pour les tests.
-- `PAY_MODE=live` : brancher l'API du prestataire choisi dans `src/payments.php` (`pay_provider_init` et `pay_provider_check`) et renseigner ses clés dans `.env`. Aucun numéro de carte n'est saisi ni stocké sur ce serveur : la carte se règle sur la page sécurisée du prestataire.
+- `PAY_MODE=live` : paiements réels via **MaishaPay** ou **Digitwace** (voir ci-dessous). Aucun numéro de carte n'est saisi ni stocké sur ce serveur : la carte se règle sur la page sécurisée de MaishaPay.
 - Console **Paiements** : suivi, filtres, export CSV, remboursement (administrateur, avec motif obligatoire).
+
+### Prestataires de paiement (collecte et décaissement)
+| Fonction | MaishaPay | Digitwace (WacePay) |
+|---|---|---|
+| Collecte MTN / Airtel Money | ✓ (REST serveur à serveur) | ✓ (WacePay PayIn) |
+| Carte Visa / Mastercard | ✓ (page Checkout hébergée) | — |
+| Décaissement (remboursement sur Mobile Money) | — (API non publiée : à demander à MaishaPay) | ✓ (WacePay Business) |
+
+- **Choix du prestataire** : console → **Paiements → Réglages** (Mobile Money, carte, remboursements). La console indique pour chacun si ses clés sont présentes.
+- **Clés** : uniquement dans les variables d'environnement (Railway → Variables, ou `.env` en local), jamais dans le code ni en base. Liste complète dans `.env.example`.
+- **Sécurité** : une notification du prestataire ne suffit jamais. Le serveur revérifie lui-même l'état du paiement auprès du prestataire avant de le passer à « payé ».
+- **Adresses de notification** à déclarer chez les prestataires (si demandé) : `https://VOTRE-DOMAINE/api/pay/notify/maishapay` et `https://VOTRE-DOMAINE/api/pay/notify/digitwace`. Retour après la carte : `https://VOTRE-DOMAINE/api/pay/return/maishapay`. `APP_URL` doit être renseigné.
+- **Confirmation manuelle** : un paiement resté « en attente » alors que l'argent est reçu peut être confirmé par l'administrateur, avec une preuve obligatoire (inscrite au journal).
+- **Remboursement** : manuel (hors plateforme) ou automatique via Digitwace, vers le numéro du candidat. Digitwace exige l'identité du bénéficiaire (pièce, numéro, date d'expiration). Le paiement passe à « Remboursé » quand Digitwace indique le versement effectué (statut PAID).
+- **Avant la mise en ligne** : faire au moins un paiement réussi en sandbox (MaishaPay `MAISHAPAY_MODE=0`) et faire confirmer par Digitwace les codes d'opérateur, de service, de motif, de relation et d'origine des fonds pour le Congo.
 
 ## Entretiens avec un conseiller
 - Les candidats réservent un entretien gratuit depuis **Espace étudiant → Mon entretien** (ou la tuile « Prendre rendez-vous » de l'accueil, lien `#espace-rdv`) : sujet, type (au bureau, visioconférence, téléphone), date et heure parmi les créneaux libres.

@@ -146,6 +146,26 @@ CREATE TABLE IF NOT EXISTS payments (
   CONSTRAINT payments_app_fk FOREIGN KEY (app) REFERENCES applications(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Décaissements : remboursements versés sur le portefeuille Mobile Money du candidat (Digitwace)
+CREATE TABLE IF NOT EXISTS payouts (
+  id CHAR(36) NOT NULL PRIMARY KEY,
+  ref VARCHAR(30) NOT NULL UNIQUE,
+  payment CHAR(36) NOT NULL,
+  provider VARCHAR(30) NOT NULL,
+  provider_ref VARCHAR(120) NOT NULL DEFAULT '',
+  method VARCHAR(10) NOT NULL,
+  phone VARCHAR(20) NOT NULL,
+  amount INT NOT NULL,
+  currency VARCHAR(5) NOT NULL DEFAULT 'XAF',
+  status VARCHAR(12) NOT NULL DEFAULT 'processing',
+  note VARCHAR(300) NOT NULL DEFAULT '',
+  by_user VARCHAR(190) NOT NULL DEFAULT '',
+  created DATETIME NOT NULL,
+  updated DATETIME NOT NULL,
+  KEY payouts_payment (payment), KEY payouts_status (status),
+  CONSTRAINT payouts_payment_fk FOREIGN KEY (payment) REFERENCES payments(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Entretiens d'orientation avec un conseiller (réservés par les candidats)
 CREATE TABLE IF NOT EXISTS interviews (
   id CHAR(36) NOT NULL PRIMARY KEY,

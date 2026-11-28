@@ -178,10 +178,53 @@ function adPay(u){
   ${u.role==='admin'?`<form class="card flat cx-settings" data-form="paySettings"><h3>${ic('sliders')} ${L('Réglages des frais de dossier','Application fee settings')}</h3>
    <div class="cx-set-row"><div class="f"><label>${L('Montant des frais','Fee amount')} (${cur==='XAF'?'FCFA':cur})</label><input name="fee" type="number" min="0" step="500" value="${cfg.fee||0}" required><span class="small muted">${L('0 = aucun paiement demandé','0 = no payment required')}</span></div>
    <div class="f"><label>${L('Moyens de paiement proposés','Payment methods offered')}</label><div class="cx-checks">${Object.keys(PAYM).map(m=>`<label><input type="checkbox" name="m_${m}" ${(cfg.methods||[]).includes(m)?'checked':''}> ${pmBadge(m)} ${N(PAYM[m])}</label>`).join('')}</div></div>
-   <div><button class="btn btn-b">${L('Enregistrer','Save')}</button></div></div></form>`:''}
+   <div><button class="btn btn-b">${L('Enregistrer','Save')}</button></div></div>
+   ${gwSettings(cfg)}</form>`:''}
   <div class="cx-filters"><div class="cx-search">${ic('search',16)}<input data-cf="pq" placeholder="${L('Référence, dossier, candidat, téléphone…','Reference, file, applicant, phone…')}" value="${esc(cf('pq')||'')}"></div>${sel('pst',Object.keys(PAYST).map(s=>[s,N(PAYST[s])]),L('Tous statuts','All statuses'))}${sel('pm',Object.keys(PAYM).map(m=>[m,N(PAYM[m])]),L('Tous moyens','All methods'))}</div>
-  ${F.length?`<div class="tbl-w"><table class="cx-tbl"><thead><tr><th>Date</th><th>${L('Transaction','Transaction')}</th><th>${L('Dossier / candidat','File / applicant')}</th><th>${L('Moyen','Method')}</th><th style="text-align:right">${L('Montant','Amount')}</th><th>${L('Statut','Status')}</th><th></th></tr></thead><tbody>${F.slice(pg.from,pg.from+15).map(p=>`<tr><td class="small">${fmtD(p.created,1)}</td><td><b class="mono">${esc(p.ref)}</b><div class="small muted">${esc(p.providerRef||'')}</div></td><td><a href="#" data-act="openFile" data-id="${p.app}">${esc(p.appRef||'')}</a><div class="small muted">${esc(p.candidate||'')}</div></td><td>${pmBadge(p.method)}${p.phone?`<div class="small muted">${esc(p.phone)}</div>`:''}</td><td style="text-align:right"><b>${money(p.amount,p.currency)}</b></td><td>${payTag(p.status)}${p.note?`<div class="small muted">${esc(p.note)}</div>`:''}</td><td>${u.role==='admin'&&p.status==='paid'?`<button class="btn btn-g btn-sm" data-cx="refund" data-v="${p.id}">${L('Rembourser','Refund')}</button>`:''}</td></tr>`).join('')}</tbody></table></div>${pg.html}`:empty('receipt',L('Aucun paiement','No payments'),L('Les paiements des candidats apparaîtront ici.','Applicant payments will appear here.'))}`;
+  ${F.length?`<div class="tbl-w"><table class="cx-tbl"><thead><tr><th>Date</th><th>${L('Transaction','Transaction')}</th><th>${L('Dossier / candidat','File / applicant')}</th><th>${L('Moyen','Method')}</th><th style="text-align:right">${L('Montant','Amount')}</th><th>${L('Statut','Status')}</th><th></th></tr></thead><tbody>${F.slice(pg.from,pg.from+15).map(p=>`<tr><td class="small">${fmtD(p.created,1)}</td><td><b class="mono">${esc(p.ref)}</b><div class="small muted">${esc(p.providerRef||'')}</div></td><td><a href="#" data-act="openFile" data-id="${p.app}">${esc(p.appRef||'')}</a><div class="small muted">${esc(p.candidate||'')}</div></td><td>${pmBadge(p.method)}${p.phone?`<div class="small muted">${esc(p.phone)}</div>`:''}</td><td style="text-align:right"><b>${money(p.amount,p.currency)}</b></td><td>${payTag(p.status)}${p.provider&&p.provider!=='simulation'?`<div class="small muted">${esc(GWN[p.provider]||p.provider)}</div>`:''}${p.note?`<div class="small muted">${esc(p.note)}</div>`:''}${payoutLine(p.id)}</td><td>${u.role==='admin'?payActions(p):''}</td></tr>`).join('')}</tbody></table></div>${pg.html}`:empty('receipt',L('Aucun paiement','No payments'),L('Les paiements des candidats apparaîtront ici.','Applicant payments will appear here.'))}`;
 }
+
+const GWN={maishapay:'MaishaPay',digitwace:'Digitwace',manual:L('Manuel','Manual'),simulation:'Simulation'};
+const POST_ST={processing:{fr:'Remboursement en cours',en:'Refund in progress',c:'warn'},paid:{fr:'Remboursement versé',en:'Refund paid',c:'ok'},failed:{fr:'Remboursement échoué',en:'Refund failed',c:'err'}};
+function gwSettings(cfg){
+  const g=cfg.gw||{},rd=cfg.ready||{};const ok=b=>b?`<span class="tag ok">${L('Clés OK','Keys OK')}</span>`:`<span class="tag warn">${L('Clés manquantes','Keys missing')}</span>`;
+  const opt=(k,v,lab,ready)=>`<option value="${v}" ${g[k]===v?'selected':''}>${lab}${ready===false?' — '+L('non configuré','not configured'):''}</option>`;
+  return `<div class="cx-set-row cx-gw"><div class="f"><label>${L('Prestataire Mobile Money','Mobile Money provider')}</label><select name="gw_momo">${opt('gw_momo','maishapay','MaishaPay',!!(rd.maishapay||{}).momo)}${opt('gw_momo','digitwace','Digitwace (WacePay)',!!(rd.digitwace||{}).momo)}</select></div>
+   <div class="f"><label>${L('Prestataire carte bancaire','Card provider')}</label><select name="gw_card">${opt('gw_card','maishapay','MaishaPay',!!(rd.maishapay||{}).card)}</select></div>
+   <div class="f"><label>${L('Remboursements','Refunds')}</label><select name="gw_payout">${opt('gw_payout','manual',L('Manuels (hors plateforme)','Manual (off-platform)'))}${opt('gw_payout','digitwace',L('Automatiques via Digitwace','Automatic via Digitwace'),!!(rd.digitwace||{}).payout)}</select></div></div>
+   <p class="small muted cx-gw-st">MaishaPay : ${ok((rd.maishapay||{}).momo)}${(rd.maishapay||{}).sandbox&&(rd.maishapay||{}).momo?` <span class="tag">Sandbox</span>`:''} · Digitwace ${L('collecte','collection')} : ${ok((rd.digitwace||{}).momo)} · Digitwace ${L('décaissement','payouts')} : ${ok((rd.digitwace||{}).payout)}</p>`;
+}
+function payoutLine(pid){const o=(S.payouts||[]).find(x=>x.payment===pid);if(!o)return'';const t=POST_ST[o.status]||{fr:o.status,en:o.status};return `<div class="small"><span class="tag ${t.c||''}">${N(t)}</span> <span class="mono muted">${esc(o.ref)}</span></div>`}
+function payActions(p){
+  if(p.status==='pending')return `<button class="btn btn-g btn-sm" data-cx="payConfirm" data-v="${p.id}">${L('Confirmer','Confirm')}</button>`;
+  const busy=(S.payouts||[]).some(o=>o.payment===p.id&&o.status==='processing');
+  if(p.status==='paid'&&!busy)return `<button class="btn btn-g btn-sm" data-cx="refund" data-v="${p.id}">${L('Rembourser','Refund')}</button>`;
+  return '';
+}
+function refundModal(id){
+  const p=(S.payments||[]).find(x=>x.id===id);if(!p)return;const cfg=S.pay||{};const dw=!!((cfg.ready||{}).digitwace||{}).payout;const auto=dw&&(cfg.gw||{}).payout==='digitwace';const momo=['mtn','airtel'].includes(p.method);
+  modal(`<form data-form="refund" data-id="${id}"><h3>${L('Rembourser','Refund')} <span class="mono">${esc(p.ref)}</span></h3><p class="small muted">${money(p.amount,p.currency)} · ${esc(p.candidate||'')} · ${esc(p.appRef||'')}</p>
+   <div class="f"><label>${L('Mode de remboursement','Refund mode')}</label><select name="mode" data-rmode="1"><option value="manual">${L('Manuel : déjà remboursé hors plateforme','Manual: already refunded off-platform')}</option>${dw?`<option value="digitwace" ${auto?'selected':''}>${L('Automatique : versement Mobile Money via Digitwace','Automatic: Mobile Money payout via Digitwace')}</option>`:''}</select>${dw?'':`<span class="small muted">${L('Le versement automatique s’active quand les clés Digitwace Business sont renseignées sur le serveur.','Automatic payouts are enabled once the Digitwace Business keys are set on the server.')}</span>`}</div>
+   <div class="f"><label>${L('Motif','Reason')} *</label><input name="note" maxlength="250" required placeholder="${L('Ex. candidature annulée par Campus Monde','E.g. application cancelled by Campus Monde')}"></div>
+   ${dw?`<fieldset class="rf-dw" ${auto?'':'hidden'}><legend>${L('Bénéficiaire du versement','Payout beneficiary')}</legend>
+    <div class="row2"><div class="f"><label>${L('Opérateur','Operator')}</label><select name="method"><option value="mtn" ${p.method==='mtn'?'selected':''}>MTN Mobile Money</option><option value="airtel" ${p.method==='airtel'?'selected':''}>Airtel Money</option></select></div>
+    <div class="f"><label>${L('Numéro Mobile Money','Mobile Money number')}</label><input name="phone" inputmode="tel" placeholder="${momo?L('Vide = numéro du paiement','Empty = paying number'):'06 123 45 67'}"></div></div>
+    <div class="row2"><div class="f"><label>${L('Prénom','First name')}</label><input name="first" placeholder="${L('Vide = profil du candidat','Empty = applicant profile')}"></div><div class="f"><label>${L('Nom','Last name')}</label><input name="last" placeholder="${L('Vide = profil du candidat','Empty = applicant profile')}"></div></div>
+    <div class="row2"><div class="f"><label>${L('Date de naissance','Date of birth')}</label><input name="dob" type="date"></div><div class="f"><label>${L('Pièce d’identité','ID document')}</label><select name="idType"><option value="PP">${L('Passeport','Passport')}</option><option value="CNI">${L('Carte nationale d’identité','National ID card')}</option></select></div></div>
+    <div class="row2"><div class="f"><label>${L('Numéro de la pièce','ID number')} *</label><input name="idNumber" maxlength="40"></div><div class="f"><label>${L('Date d’expiration','Expiry date')} *</label><input name="idExpire" type="date"></div></div>
+    <p class="small muted">${L('Digitwace exige l’identité du bénéficiaire. La date de naissance laissée vide est reprise du profil du candidat.','Digitwace requires the beneficiary identity. An empty date of birth is taken from the applicant profile.')}</p></fieldset>`:''}
+   <p class="err-msg" role="alert" hidden></p>
+   <div class="btn-row"><button class="btn btn-b">${L('Valider le remboursement','Confirm refund')}</button><button type="button" class="btn btn-g" data-cx="closeModal">${L('Annuler','Cancel')}</button></div></form>`);
+}
+function confirmModal(id){
+  const p=(S.payments||[]).find(x=>x.id===id);if(!p)return;
+  modal(`<form data-form="payConfirm" data-id="${id}"><h3>${L('Confirmer le paiement','Confirm payment')} <span class="mono">${esc(p.ref)}</span></h3>
+   <p class="small muted">${money(p.amount,p.currency)} · ${esc(p.candidate||'')}. ${L('À utiliser seulement si l’argent est bien reçu (relevé du prestataire) et que la confirmation automatique n’est pas arrivée.','Use only if the money was actually received (provider statement) and the automatic confirmation did not arrive.')}</p>
+   <div class="f"><label>${L('Preuve du paiement','Proof of payment')} *</label><input name="note" maxlength="250" required placeholder="${L('Référence opérateur, date du relevé…','Operator reference, statement date…')}"></div>
+   <p class="err-msg" role="alert" hidden></p>
+   <div class="btn-row"><button class="btn btn-b">${L('Confirmer le paiement','Confirm payment')}</button><button type="button" class="btn btn-g" data-cx="closeModal">${L('Annuler','Cancel')}</button></div></form>`);
+}
+document.addEventListener('change',e=>{const t=e.target;if(t.dataset&&t.dataset.rmode){const fs=t.form.querySelector('.rf-dw');if(fs)fs.hidden=t.value!=='digitwace'}});
 
 /* ---------- Utilisateurs ---------- */
 function adUsers(u){
@@ -309,7 +352,9 @@ document.addEventListener('click',async e=>{
     case 'refresh':await load().catch(()=>{});rerender();toast(L('Données actualisées.','Data refreshed.'));break;
     case 'goApps':ui.cf=Object.assign(ui.cf||{},{stg:v||'',c:t.dataset.c||'',pApps:1});ui.atab='apps';rerender();scrollTo(0,0);break;
     case 'startApp':newApp(v||null);break;
-    case 'refund':{const note=prompt(L('Motif et référence du remboursement (obligatoire) :','Refund reason and reference (required):'));if(!note)return;run(()=>api('POST',`/api/payments/${v}/refund`,{note}),L('Paiement marqué comme remboursé.','Payment marked as refunded.'));break}
+    case 'refund':refundModal(v);break;
+    case 'payConfirm':confirmModal(v);break;
+    case 'closeModal':closeModal();break;
     case 'payCsv':{const rows=[['Date','Transaction','Réf. prestataire','Dossier','Candidat','Moyen','Téléphone','Montant','Devise','Statut','Payé le','Note']].concat((S.payments||[]).map(p=>[p.created,p.ref,p.providerRef,p.appRef,p.candidate,N(PAYM[p.method]||{fr:p.method,en:p.method}),p.phone,p.amount,p.currency,N(PAYST[p.status]||{fr:p.status,en:p.status}),p.paidAt||'',p.note||'']));
       const csv='﻿'+rows.map(r=>r.map(x=>'"'+String(x??'').replace(/"/g,'""').replace(/^([=+\-@])/,"'$1")+'"').join(';')).join('\r\n');
       const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=`campus-monde-paiements-${dayKey(new Date())}.csv`;document.body.appendChild(a);a.click();a.remove();break}
@@ -321,9 +366,17 @@ document.addEventListener('change',async e=>{const t=e.target;if(!t.dataset||!t.
   if(!/\.(jpe?g|png)$/i.test(f.name)){ui.msg={t:'err',m:L('Format refusé : photo JPG ou PNG uniquement.','Format rejected: JPG or PNG photo only.')};rerender();return}
   if(f.size>2*1024*1024){ui.msg={t:'err',m:L('Photo trop volumineuse (2 Mo maximum).','Photo too large (max 2 MB).')};rerender();return}
   const fd=new FormData();fd.append('file',f);toast(L('Envoi de la photo…','Uploading photo…'));run(()=>api('POST','/api/profile/photo',fd,true),L('Photo de profil enregistrée.','Profile photo saved.'))});
-document.addEventListener('submit',async e=>{const fm=e.target;if(!['paySettings','chpw'].includes(fm.dataset.form))return;e.preventDefault();e.stopImmediatePropagation();
+document.addEventListener('submit',async e=>{const fm=e.target;if(!['paySettings','chpw','refund','payConfirm'].includes(fm.dataset.form))return;e.preventDefault();e.stopImmediatePropagation();
   const d=Object.fromEntries(new FormData(fm));
-  if(fm.dataset.form==='paySettings'){const methods=Object.keys(PAYM).filter(m=>fm.elements['m_'+m]&&fm.elements['m_'+m].checked);run(()=>api('PATCH','/api/settings',{fee:parseInt(d.fee,10)||0,methods}),L('Réglages des paiements enregistrés.','Payment settings saved.'));return}
+  if(fm.dataset.form==='refund'||fm.dataset.form==='payConfirm'){
+    const er=fm.querySelector('.err-msg');const btn=fm.querySelector('button.btn-b');const body={};Object.keys(d).forEach(k=>{if(String(d[k]).trim()!=='')body[k]=String(d[k]).trim()});
+    if(fm.dataset.form==='refund'&&body.mode!=='digitwace')['method','phone','first','last','dob','idType','idNumber','idExpire'].forEach(k=>delete body[k]);
+    btn.disabled=true;er.hidden=true;
+    try{const r=await api('POST',`/api/payments/${fm.dataset.id}/${fm.dataset.form==='refund'?'refund':'confirm'}`,body);closeModal();await load();
+      ui.msg={t:'ok',m:fm.dataset.form==='payConfirm'?L('Paiement confirmé.','Payment confirmed.'):r&&r.payout?L('Remboursement lancé : le versement Mobile Money est en cours.','Refund started: the Mobile Money payout is in progress.'):L('Paiement marqué comme remboursé.','Payment marked as refunded.')};rerender()}
+    catch(x){er.textContent=x.message;er.hidden=false;btn.disabled=false}
+    return}
+  if(fm.dataset.form==='paySettings'){const methods=Object.keys(PAYM).filter(m=>fm.elements['m_'+m]&&fm.elements['m_'+m].checked);run(()=>api('PATCH','/api/settings',{fee:parseInt(d.fee,10)||0,methods,gw_momo:d.gw_momo,gw_card:d.gw_card,gw_payout:d.gw_payout}),L('Réglages des paiements enregistrés.','Payment settings saved.'));return}
   if(fm.dataset.form==='chpw'){if(!checkRequired(fm,[['current',L('Mot de passe actuel','Current password')],['pw',L('Nouveau mot de passe','New password')],['pw2',L('Confirmer','Confirm')]]))return;
     if(d.pw!==d.pw2){ui.msg={t:'err',m:L('Les deux mots de passe ne correspondent pas.','The two passwords do not match.')};rerender();scrollTo(0,0);return}
     run(()=>api('POST','/api/auth/password',{current:d.current,pw:d.pw}),L('Mot de passe modifié.','Password changed.'))}
