@@ -1,0 +1,9 @@
+{
+  "name": "campus-monde",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Campus Monde - site PHP sans dépendance front-end (fichier requis par l'outil de déploiement Forge)",
+  "scripts": {
+    "build": "echo \"Pas de build : site PHP statique\""
+  }
+}
